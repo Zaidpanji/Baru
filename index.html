@@ -6845,6 +6845,76 @@
       if (Array.isArray(parsed.notificationTemplates)) state.notificationTemplates = keepNotDeleted(parsed.notificationTemplates);
     }
 
+    function applyParsedSnapshotToState(parsed) {
+      if (!parsed || typeof parsed !== 'object') return;
+      if (Array.isArray(parsed.packages) && parsed.packages.length > 0) {
+        PACKAGES_CATALOG.splice(0, PACKAGES_CATALOG.length, ...parsed.packages);
+      }
+      if (Array.isArray(parsed.bankAccounts) && parsed.bankAccounts.length > 0) state.bankAccounts = parsed.bankAccounts;
+      if (Array.isArray(parsed.users) && parsed.users.length > 0) state.users = parsed.users;
+      if (Array.isArray(parsed.masterVendors)) state.masterVendors = parsed.masterVendors;
+      if (Array.isArray(parsed.checklistTemplates)) state.checklistTemplates = parsed.checklistTemplates;
+      if (Array.isArray(parsed.rundownTemplates)) state.rundownTemplates = parsed.rundownTemplates;
+      if (Array.isArray(parsed.events) && parsed.events.length > 0) state.events = parsed.events;
+
+      // Gabungkan daftar ID yang sudah dihapus (tombstone) agar item tidak hidup kembali
+      const localDeleted = Array.isArray(state.deletedIds) ? state.deletedIds : [];
+      const remoteDeleted = Array.isArray(parsed.deletedIds) ? parsed.deletedIds : [];
+      state.deletedIds = Array.from(new Set(localDeleted.concat(remoteDeleted))).slice(-500);
+      const deletedSet = new Set(state.deletedIds);
+
+      if (Array.isArray(parsed.checklists)) {
+        state.checklists = parsed.checklists.filter(item => item && !deletedSet.has(item.id));
+      }
+      if (Array.isArray(parsed.rundowns)) {
+        state.rundowns = parsed.rundowns.filter(item => item && !deletedSet.has(item.id));
+      }
+      if (Array.isArray(parsed.vendors)) {
+        state.vendors = parsed.vendors.filter(item => item && !deletedSet.has(item.id));
+      }
+      if (Array.isArray(parsed.transactions)) state.transactions = parsed.transactions;
+      if (Array.isArray(parsed.issuedInvoices)) {
+        const localById = new Map(state.issuedInvoices.map(inv => [inv.id, inv]));
+        const statusRank = { unpaid: 1, verification: 2, paid: 3 };
+        state.issuedInvoices = parsed.issuedInvoices.map(remoteInv => {
+          const localInv = localById.get(remoteInv.id);
+          if (!localInv) return remoteInv;
+
+          const localRank = statusRank[localInv.status] || 0;
+          const remoteRank = statusRank[remoteInv.status] || 0;
+
+          // Cegah status 'paid' (Lunas) lokal ter-reset kembali oleh polling lama
+          if (localRank > remoteRank && (localInv.status === 'paid' || (localInv.status === 'verification' && localInv.proofUploadedAt))) {
+            return {
+              ...remoteInv,
+              status: localInv.status,
+              paidAt: localInv.paidAt || remoteInv.paidAt || null,
+              proofUrl: remoteInv.proofUrl || localInv.proofUrl,
+              proofFileName: remoteInv.proofFileName || localInv.proofFileName,
+              proofSender: remoteInv.proofSender || localInv.proofSender,
+              proofUploadedAt: remoteInv.proofUploadedAt || localInv.proofUploadedAt
+            };
+          }
+
+          // Cegah bukti transfer lokal hilang jika respons server belum menyimpan URL foto
+          if (!remoteInv.proofUrl && localInv.proofUrl && (localInv.proofFileName === remoteInv.proofFileName || !remoteInv.proofFileName)) {
+            return {
+              ...remoteInv,
+              proofUrl: localInv.proofUrl,
+              proofFileName: remoteInv.proofFileName || localInv.proofFileName,
+              proofSender: remoteInv.proofSender || localInv.proofSender,
+              proofUploadedAt: remoteInv.proofUploadedAt || localInv.proofUploadedAt,
+              status: remoteInv.status === 'unpaid' && localInv.status === 'verification' ? 'verification' : remoteInv.status
+            };
+          }
+          return remoteInv;
+        });
+      }
+      if (Array.isArray(parsed.documents)) state.documents = parsed.documents;
+      if (Array.isArray(parsed.notificationLogs)) state.notificationLogs = parsed.notificationLogs;
+      if (Array.isArray(parsed.notificationTemplates)) state.notificationTemplates = parsed.notificationTemplates;
+    }
+
     async function pushStateToGoogleSheets(showNotify = false) {
       const apiUrl = getGoogleSheetsApiUrl();
       if (!apiUrl) return false;
